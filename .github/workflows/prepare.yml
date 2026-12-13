@@ -1,0 +1,49 @@
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Minimum version change is determined by the commits since the last release
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: prepare-release
+
+jobs:
+  prepare:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Generate the changelog entry and update both manifests
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: npm run release:prepare -- "$BUMP"
+      - name: Open the release pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version package.json)
+          branch="release/v$version"
+          title="chore(release): v$version"
+          git switch -c "$branch"
+          git add package.json package-lock.json CHANGELOG.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "$title"
+          git -c 'credential.https://github.com.helper=!gh auth git-credential' push origin "$branch"
+          gh pr create --base "$GITHUB_REF_NAME" --head "$branch" --title "$title" \
+            --body 'Review the version and changelog. Add migration instructions for breaking changes. Approve the workflow runs and squash merge after the checks pass.'

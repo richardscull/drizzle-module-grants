@@ -1,0 +1,42 @@
+name: Supported versions
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  database:
+    name: PostgreSQL ${{ matrix.pg }} / Node ${{ matrix.node }} / TypeScript ${{ matrix.ts }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pg: 16, node: '22.12.0', ts: '5.9.3' }
+          - { pg: 17, node: '24.24.0', ts: '5.9.3' }
+          - { pg: 18, node: '24.24.0', ts: '6.0.3' }
+          - { pg: 19, node: '26.15.0', ts: '7.0.2' }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: docker pull postgres:${{ matrix.pg }}-alpine
+      - run: npm run test:db
+        env:
+          SCOPE_POSTGRES: ${{ matrix.pg }}
+      - name: Check consumer types
+        if: matrix.ts != '5.9.3'
+        run: |
+          npm exec --yes --ignore-scripts --package=typescript@${{ matrix.ts }} -- \
+            tsc --ignoreConfig --target es2022 --module nodenext --strict --skipLibCheck --noEmit test/schema.ts test/consumer.mts

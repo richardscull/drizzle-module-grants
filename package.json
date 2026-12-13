@@ -1,0 +1,113 @@
+{
+  "name": "drizzle-module-grants",
+  "version": "0.1.0",
+  "description": "Lightweight database-enforced module boundaries for Drizzle ORM and PostgreSQL. Each module runs its queries under its own PostgreSQL role on a shared connection pool, and table and column grants declared in TypeScript are generated into Drizzle Kit migrations.",
+  "license": "Apache-2.0",
+  "author": "richardscull (https://github.com/richardscull)",
+  "homepage": "https://github.com/richardscull/drizzle-module-grants#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/richardscull/drizzle-module-grants.git"
+  },
+  "bugs": {
+    "url": "https://github.com/richardscull/drizzle-module-grants/issues"
+  },
+  "keywords": [
+    "drizzle",
+    "drizzle-orm",
+    "drizzle-kit",
+    "postgres",
+    "postgresql",
+    "modular-monolith",
+    "module-boundaries",
+    "roles",
+    "grants",
+    "permissions",
+    "least-privilege",
+    "set-role",
+    "set-local-role",
+    "migrations",
+    "transaction",
+    "typescript"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "main": "./build/cjs/index.js",
+  "module": "./build/index.js",
+  "types": "./build/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./build/index.d.ts",
+        "default": "./build/index.js"
+      },
+      "require": {
+        "types": "./build/cjs/index.d.ts",
+        "default": "./build/cjs/index.js"
+      },
+      "default": "./build/index.js"
+    },
+    "./migrations": {
+      "import": {
+        "types": "./build/migrations.d.ts",
+        "default": "./build/migrations.js"
+      },
+      "require": {
+        "types": "./build/cjs/migrations.d.ts",
+        "default": "./build/cjs/migrations.js"
+      },
+      "default": "./build/migrations.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "build",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "clean": "node -e \"for (const dir of ['build','artifacts']) require('node:fs').rmSync(dir, {recursive:true,force:true})\"",
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
+    "prepublishOnly": "node -e \"throw Error('Publish the verified archive from npm run package.')\"",
+    "lint": "oxlint -D correctness -D suspicious -D no-explicit-any src scripts test",
+    "check": "npm run build && tsc --target es2022 --module nodenext --strict --skipLibCheck --noEmit test/schema.ts test/consumer.mts",
+    "test": "npm run lint && npm run check && node --experimental-strip-types --test test/unit.mjs test/migrations.mjs test/compatibility.mjs",
+    "test:pack": "node scripts/verify.mjs",
+    "test:db": "node scripts/verify.mjs --database",
+    "test:upstream": "node scripts/upstream.mjs",
+    "package": "node scripts/verify.mjs --database --frameworks --pooler --archive",
+    "release:prepare": "node scripts/release.mjs prepare",
+    "release:check": "node scripts/release.mjs",
+    "bench:types": "npm run build && node scripts/types.mjs",
+    "bench:runtime": "npm run build && node --expose-gc scripts/runtime.mjs && bun scripts/runtime.mjs",
+    "bench:db": "npm run build && node scripts/throughput.mjs"
+  },
+  "peerDependencies": {
+    "drizzle-kit": ">=1.0.0-rc.6 <2",
+    "drizzle-orm": ">=1.0.0-rc.6 <2"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-kit": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.6",
+    "@types/node": "22.17.0",
+    "drizzle-kit": "1.0.0-rc.6",
+    "drizzle-orm": "1.0.0-rc.6",
+    "git-cliff": "2.14.2",
+    "oxlint": "1.97.0",
+    "publint": "0.3.25",
+    "semver": "7.8.6",
+    "typescript": "5.9.3"
+  }
+}

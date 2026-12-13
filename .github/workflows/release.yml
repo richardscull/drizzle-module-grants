@@ -1,0 +1,181 @@
+name: Verify and release
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Build only, first publication (manual staging), or stage with npm OIDC
+        type: choice
+        options: [build, bootstrap, stage]
+        default: build
+      channel:
+        description: npm distribution tag on approval
+        type: choice
+        options: [latest, next]
+        default: latest
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.operation != 'build' && 'npm-release' || github.run_id }}
+
+jobs:
+  supported:
+    uses: ./.github/workflows/matrix.yml
+
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      integrity: ${{ steps.archive.outputs.integrity }}
+      version: ${{ steps.archive.outputs.version }}
+    steps:
+      - name: Check the pull request title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|perf|docs|build|chore|ci|refactor|revert|style|test)(\([^)]+\))?!?: [^[:space:]]'
+          if ! [[ "$TITLE" =~ $pattern ]]; then
+            echo "::error::Use a Conventional Commit title, for example: fix: reset the transaction role"
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check release metadata and published versions
+        if: github.event_name == 'workflow_dispatch' && inputs.operation != 'build'
+        env:
+          OPERATION: ${{ inputs.operation }}
+          CHANNEL: ${{ inputs.channel }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          [[ "$OPERATION" == bootstrap || "$OPERATION" == stage ]]
+          [[ "$CHANNEL" == latest || "$CHANNEL" == next ]]
+          npm run release:check -- "$OPERATION"
+      - run: npm test
+      - run: npm run bench:types
+      - run: npm run bench:runtime
+      - name: Load the previous consumer tests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ref="$BASE_SHA"
+          if [[ -z "$ref" ]]; then
+            ref=$(git tag --merged HEAD --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }')
+          fi
+          if [[ -n "$ref" ]]; then
+            echo "Testing against $ref"
+            mkdir "$RUNNER_TEMP/prior"
+            git archive "$ref" package.json test | tar -x -C "$RUNNER_TEMP/prior"
+            echo "SCOPE_BASE=$RUNNER_TEMP/prior" >> "$GITHUB_ENV"
+          else
+            echo "::notice::No vX.Y.Z release tag exists yet."
+          fi
+      - run: npm run package
+      - id: archive
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo "integrity=$(cat artifacts/*.tgz.integrity)" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+          cat artifacts/*.tgz.integrity >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: drizzle-module-grants-${{ github.sha }}
+          overwrite: true
+          path: |
+            artifacts/*.tgz
+            artifacts/*.tgz.integrity
+            artifacts/RELEASE.md
+          if-no-files-found: error
+          retention-days: 35
+          compression-level: 0
+
+  stage:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'stage' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [verify, supported]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: drizzle-module-grants-${{ github.sha }}
+      - name: Verify the archive and stage it without rebuilding
+        env:
+          EXPECTED: ${{ needs.verify.outputs.integrity }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          file="drizzle-module-grants-$VERSION.tgz"
+          [[ "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" == "$EXPECTED" ]] || exit 1
+          tar -xOzf "$file" package/package.json | jq -e \
+            --arg url "git+${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" --arg version "$VERSION" \
+            '.repository.url == $url and .name == "drizzle-module-grants" and .version == $version'
+          npm stage publish "./$file" --ignore-scripts --access public --tag "$CHANNEL" --registry=https://registry.npmjs.org/
+
+  record:
+    name: Create the GitHub release after npm approval
+    needs: [verify, supported, stage]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.verify.result == 'success' && needs.supported.result == 'success' &&
+      (inputs.operation == 'bootstrap' || needs.stage.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: github-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: drizzle-module-grants-${{ github.sha }}
+      - name: Match the public npm archive and tag the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.verify.outputs.integrity }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          file="drizzle-module-grants-$VERSION.tgz"
+          [[ "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" == "$EXPECTED" ]] || exit 1
+          [[ "$(cat "$file.integrity")" == "$EXPECTED" && -s RELEASE.md ]] || exit 1
+          curl -fsS --retry 3 https://registry.npmjs.org/drizzle-module-grants | jq -e \
+            --arg version "$VERSION" --arg integrity "$EXPECTED" --arg channel "$CHANNEL" \
+            '.["dist-tags"][$channel] == $version and .versions[$version].dist.integrity == $integrity'
+          tag="v$VERSION"
+          api="repos/$GITHUB_REPOSITORY/git"
+          if ! gh api --method POST "$api/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent; then
+            existing=$(gh api "$api/ref/tags/$tag" --jq .object.sha)
+            if [[ "$existing" != "$GITHUB_SHA" ]]; then
+              echo "::error::$tag does not point to the tested commit"
+              exit 1
+            fi
+          fi
+          gh release create "$tag" "$file" "$file.integrity" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$tag" --notes-file RELEASE.md --latest="${{ inputs.channel == 'latest' }}"
