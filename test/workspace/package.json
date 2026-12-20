@@ -8,11 +8,11 @@
     "postgres": "4.3.0"
   },
   "devDependencies": {
-    "@nestjs/common": "12.6.3",
-    "@nestjs/core": "12.6.3",
+    "@nestjs/common": "12.7.0",
+    "@nestjs/core": "12.7.0",
     "elysia": "1.4.32",
     "express": "5.3.0",
-    "fastify": "5.12.9",
+    "fastify": "5.12.10",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2"
   }
